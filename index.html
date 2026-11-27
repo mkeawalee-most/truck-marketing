@@ -8,6 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Thai:wght@400;500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<script src="https://accounts.google.com/gsi/client" async defer onload="window.initGIS && initGIS()"></script>
 <style>
 :root{
   --bg:#f4f6fb;--surface:#fff;--surface2:#f8fafc;--text:#0f172a;--muted:#64748b;--line:#e2e8f0;
@@ -209,13 +210,29 @@ code{background:var(--surface2);border:1px solid var(--line);padding:1px 6px;bor
 </head>
 <body>
 
+<!-- ===== หน้าเข้าสู่ระบบ ===== -->
+<section id="login" class="login hidden">
+  <div class="login-card">
+    <div class="logo" id="loginLogo"></div>
+    <h1>ระบบกิจกรรมการตลาด</h1>
+    <p>แผนกรถบรรทุกขนาดกลางและใหญ่<br>เข้าสู่ระบบด้วยบัญชี Google ของคุณ</p>
+    <div id="loginMsg"></div>
+    <button class="gbtn" id="btnLogin">
+      <svg viewBox="0 0 48 48"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg>
+      เข้าสู่ระบบด้วย Google
+    </button>
+    <div class="login-links"><button id="btnCfgLogin">ตั้งค่าการเชื่อมต่อ</button></div>
+  </div>
+</section>
+
 <!-- ===== ตัวแอป ===== -->
-<div id="app" class="shell">
+<div id="app" class="shell hidden">
   <aside class="sidebar" id="sidebar"></aside>
   <div>
     <header class="topbar">
       <div class="brand"><div class="logo" id="topLogo"></div><div>กิจกรรมการตลาด<small>รถบรรทุกขนาดกลางและใหญ่</small></div></div>
       <div class="sp"></div>
+      <button class="icon-btn" id="btnRefresh" title="รีเฟรชข้อมูล" aria-label="รีเฟรชข้อมูล"></button>
       <button class="avatar" id="btnUser" aria-label="บัญชีผู้ใช้"></button>
     </header>
     <div class="menu hidden" id="userMenu"></div>
@@ -230,8 +247,17 @@ code{background:var(--surface2);border:1px solid var(--line);padding:1px 6px;bor
 
 <script>
 'use strict';
-/* ข้อมูลทั้งหมดเก็บในเบราว์เซอร์ของเครื่องนี้ (localStorage) */
-const LS_DATA = 'mkt_data_v1', LS_USER = 'mkt_user_v1';
+/* =====================================================================
+   ตั้งค่า (แก้ตรงนี้ หรือกรอกผ่านปุ่ม "ตั้งค่าการเชื่อมต่อ" ในหน้าเว็บก็ได้)
+   - CLIENT_ID      : OAuth Client ID จาก Google Cloud Console
+   - SPREADSHEET_ID : ID ของ Google Sheets (เว้นว่าง = ระบบสร้างชีตใหม่ให้อัตโนมัติหลังล็อกอินครั้งแรก)
+   - ALLOWED_EMAILS : (ไม่บังคับ) จำกัดอีเมลที่เข้าใช้ได้ เช่น ['a@company.com'] ว่าง = ใครก็ได้ที่มีสิทธิ์ในชีต
+   ===================================================================== */
+const CONFIG = { CLIENT_ID:'', SPREADSHEET_ID:'', ALLOWED_EMAILS:[] };
+
+const SCOPE = 'https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile';
+const SHEETS = 'https://sheets.googleapis.com/v4/spreadsheets';
+const LS_CFG = 'mkt_cfg_v1', SS_SESS = 'mkt_sess_v1';
 
 /* ---------- helpers ---------- */
 const $ = (s, r=document) => r.querySelector(s);
@@ -388,10 +414,19 @@ const headers = S => [...META_L, ...S.fields.map(f => f.l)];
 const rng = (S, a) => encodeURIComponent(`'${S.sheet}'!${a}`);
 
 /* ---------- state ---------- */
+let cfg = loadCfg(), token = null, tokenExp = 0, user = null, tokenClient = null;
 let DATA = { activities: [], visits: [], summaries: [], sales: [] };
+let SHEETIDS = {};
 const state = { q:{}, f:{}, m:{}, salesTab:'report', rep:{ y:String(new Date().getFullYear()), m:0, metric:'value' } };
-let user = { name: '' };
-try { user.name = localStorage.getItem(LS_USER) || ''; } catch {}
+
+function loadCfg() {
+  let l = {}; try { l = JSON.parse(localStorage.getItem(LS_CFG) || '{}'); } catch {}
+  return { clientId: CONFIG.CLIENT_ID || l.clientId || '', sheetId: CONFIG.SPREADSHEET_ID || l.sheetId || '' };
+}
+function saveCfg(p) {
+  let l = {}; try { l = JSON.parse(localStorage.getItem(LS_CFG) || '{}'); } catch {}
+  localStorage.setItem(LS_CFG, JSON.stringify({ ...l, ...p })); cfg = loadCfg();
+}
 
 /* ---------- UI utils ---------- */
 let toastT;
@@ -399,39 +434,132 @@ function toast(msg, type = '') { const t = $('#toast'); t.textContent = msg; t.c
 function busy(on, txt = 'กำลังโหลด…') { $('#loading').classList.toggle('hidden', !on); $('#loadingTxt').textContent = txt; }
 const show = id => ['login', 'app'].forEach(x => $('#' + x).classList.toggle('hidden', x !== id));
 
-/* ---------- ที่เก็บข้อมูล (localStorage ในเบราว์เซอร์) ---------- */
-function loadAll() {
-  let d = {};
-  try { d = JSON.parse(localStorage.getItem(LS_DATA) || '{}') || {}; } catch {}
-  Object.keys(SCHEMAS).forEach(k => { DATA[k] = Array.isArray(d[k]) ? d[k] : []; });
+/* ---------- Google auth ---------- */
+let tokResolve = null, tokReject = null;
+function initGIS() {
+  if (tokenClient) return true;
+  if (!cfg.clientId || !window.google?.accounts?.oauth2) return false;
+  tokenClient = google.accounts.oauth2.initTokenClient({
+    client_id: cfg.clientId, scope: SCOPE,
+    callback: r => r.error ? tokReject?.(new Error(r.error_description || r.error)) : tokResolve?.(r),
+    error_callback: e => tokReject?.(new Error(e.type === 'popup_closed' ? 'ยกเลิกการเข้าสู่ระบบ' : e.type === 'popup_failed_to_open' ? 'เบราว์เซอร์บล็อกหน้าต่างล็อกอิน กรุณาอนุญาต Pop-up' : (e.message || e.type)))
+  });
+  return true;
 }
-function persist() { localStorage.setItem(LS_DATA, JSON.stringify(DATA)); }
-const STORE_ERR = 'บันทึกไม่สำเร็จ — เบราว์เซอร์อาจปิดการจัดเก็บข้อมูล หรือพื้นที่เต็ม';
+function requestToken(prompt) {
+  return new Promise((res, rej) => {
+    if (!initGIS()) return rej(new Error('ยังโหลด Google Sign-In ไม่เสร็จ — กรุณารอสักครู่แล้วลองใหม่ หรือตรวจสอบอินเทอร์เน็ต'));
+    tokResolve = res; tokReject = rej;
+    tokenClient.requestAccessToken({ prompt, hint: user?.email });
+  });
+}
+async function login() {
+  if (!cfg.clientId) { openSettings(); return; }
+  $('#btnLogin').disabled = true; loginMsg('');
+  try {
+    const r = await requestToken('select_account'); /* เรียกทันทีใน click handler เพื่อไม่ให้ popup ถูกบล็อก */
+    if (!google.accounts.oauth2.hasGrantedAllScopes(r, 'https://www.googleapis.com/auth/spreadsheets')) throw new Error('ต้องอนุญาตสิทธิ์เข้าถึง Google Sheets เพื่อใช้งานระบบ');
+    token = r.access_token; tokenExp = Date.now() + (r.expires_in - 60) * 1000;
+    const u = await (await fetch('https://www.googleapis.com/oauth2/v3/userinfo', { headers: { Authorization: 'Bearer ' + token } })).json();
+    user = { name: u.name || u.email, email: u.email, picture: u.picture };
+    if (CONFIG.ALLOWED_EMAILS.length && !CONFIG.ALLOWED_EMAILS.map(e => e.toLowerCase()).includes(String(user.email).toLowerCase())) { const em = user.email; logout(true); throw new Error('บัญชี ' + em + ' ไม่ได้รับอนุญาตให้ใช้งานระบบนี้'); }
+    sessionStorage.setItem(SS_SESS, JSON.stringify({ token, tokenExp, user }));
+    await enterApp();
+  } catch (e) { loginMsg(e.message, 'err'); }
+  finally { $('#btnLogin').disabled = false; }
+}
+function loginMsg(msg, type = 'err') { $('#loginMsg').innerHTML = msg ? `<div class="banner ${type}">${esc(msg)}</div>` : ''; }
+function logout(silent) {
+  token = null; user = null; tokenClient = null; sessionStorage.removeItem(SS_SESS);
+  DATA = { activities: [], visits: [], summaries: [], sales: [] };
+  $('#userMenu').classList.add('hidden'); busy(false); show('login');
+  if (!silent) loginMsg('');
+}
+async function silentRefresh() { const r = await requestToken('none'); token = r.access_token; tokenExp = Date.now() + (r.expires_in - 60) * 1000; sessionStorage.setItem(SS_SESS, JSON.stringify({ token, tokenExp, user })); }
+
+/* ---------- Sheets API ---------- */
+async function api(url, opt = {}, retry = true) {
+  if (token && Date.now() > tokenExp && retry) { try { await silentRefresh(); } catch {} }
+  const r = await fetch(url, { ...opt, headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json', ...(opt.headers || {}) } });
+  if (r.status === 401 && retry) { try { await silentRefresh(); return api(url, opt, false); } catch { logout(true); loginMsg('เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่', 'warn'); throw new Error('เซสชันหมดอายุ'); } }
+  if (!r.ok) {
+    const e = await r.json().catch(() => ({})); const m = e.error?.message || ('HTTP ' + r.status);
+    if (r.status === 403 || r.status === 404) throw new Error('เข้าถึง Google Sheets ไม่ได้ — โปรดตรวจสอบว่า Spreadsheet ID ถูกต้อง และเจ้าของชีตแชร์สิทธิ์ "ผู้แก้ไข" ให้บัญชี ' + (user?.email || '') + ' (' + m + ')');
+    throw new Error(m);
+  }
+  return r.json();
+}
+async function createSpreadsheet() {
+  const j = await api(SHEETS, { method: 'POST', body: JSON.stringify({ properties: { title: 'ระบบกิจกรรมการตลาด – รถบรรทุกขนาดกลางและใหญ่', locale: 'th_TH', timeZone: 'Asia/Bangkok' }, sheets: Object.values(SCHEMAS).map(S => ({ properties: { title: S.sheet, gridProperties: { frozenRowCount: 1 } } })) }) });
+  saveCfg({ sheetId: j.spreadsheetId }); return j.spreadsheetId;
+}
+async function ensureStructure() {
+  const id = cfg.sheetId;
+  const meta = await api(`${SHEETS}/${id}?fields=sheets.properties(sheetId,title)`);
+  SHEETIDS = Object.fromEntries(meta.sheets.map(s => [s.properties.title, s.properties.sheetId]));
+  const add = Object.values(SCHEMAS).filter(S => !(S.sheet in SHEETIDS)).map(S => ({ addSheet: { properties: { title: S.sheet, gridProperties: { frozenRowCount: 1 } } } }));
+  if (add.length) { const r = await api(`${SHEETS}/${id}:batchUpdate`, { method: 'POST', body: JSON.stringify({ requests: add }) }); r.replies.forEach(rp => { SHEETIDS[rp.addSheet.properties.title] = rp.addSheet.properties.sheetId; }); }
+  const list = Object.values(SCHEMAS);
+  const chk = await api(`${SHEETS}/${id}/values:batchGet?` + list.map(S => 'ranges=' + rng(S, 'A1:A1')).join('&'));
+  const need = list.filter((S, i) => !(chk.valueRanges[i].values?.[0]?.[0]));
+  if (need.length) {
+    await api(`${SHEETS}/${id}/values:batchUpdate`, { method: 'POST', body: JSON.stringify({ valueInputOption: 'RAW', data: need.map(S => ({ range: `'${S.sheet}'!A1:${lastCol(S)}1`, values: [headers(S)] })) }) });
+    await api(`${SHEETS}/${id}:batchUpdate`, { method: 'POST', body: JSON.stringify({ requests: need.map(S => ({ repeatCell: { range: { sheetId: SHEETIDS[S.sheet], startRowIndex: 0, endRowIndex: 1 }, cell: { userEnteredFormat: { textFormat: { bold: true, foregroundColor: { red: 1, green: 1, blue: 1 } }, backgroundColor: { red: .145, green: .388, blue: .921 } } }, fields: 'userEnteredFormat(textFormat,backgroundColor)' } })) }) });
+  }
+}
+function toRec(S, row, i) {
+  const r = { _row: i + 2 };
+  META.forEach((k, j) => r[k] = row[j] ?? '');
+  S.fields.forEach((f, j) => { let v = row[META.length + j] ?? ''; if (f.t === 'date' && typeof v === 'number') v = serialToISO(v); r[f.k] = v; });
+  return r;
+}
+const toRow = (S, r) => [...META, ...S.fields.map(f => f.k)].map(k => r[k] ?? '');
+async function loadAll() {
+  const keys = Object.keys(SCHEMAS);
+  const j = await api(`${SHEETS}/${cfg.sheetId}/values:batchGet?` + keys.map(k => 'ranges=' + rng(SCHEMAS[k], `A2:${lastCol(SCHEMAS[k])}`)).join('&') + '&valueRenderOption=UNFORMATTED_VALUE');
+  keys.forEach((k, i) => { DATA[k] = (j.valueRanges[i].values || []).map((row, ix) => toRec(SCHEMAS[k], row, ix)).filter(r => r.id); });
+}
+async function findRow(key, id) {
+  const j = await api(`${SHEETS}/${cfg.sheetId}/values/${rng(SCHEMAS[key], 'A2:A')}`);
+  const i = (j.values || []).findIndex(r => r[0] === id);
+  if (i < 0) throw new Error('ไม่พบรายการนี้ในชีต (อาจถูกลบไปแล้ว)');
+  return i + 2;
+}
 async function saveRec(key, rec, isNew) {
-  const now = new Date().toISOString();
-  if (isNew) { rec.id = uid(); rec.created = now; rec.createdBy = user.name; }
+  const S = SCHEMAS[key], now = new Date().toISOString();
+  if (isNew) { rec.id = uid(); rec.created = now; rec.createdBy = user.email; }
   rec.updated = now;
-  const list = DATA[key];
-  if (isNew) list.push(rec);
-  else { const i = list.findIndex(r => r.id === rec.id); if (i < 0) throw new Error('ไม่พบรายการนี้ (อาจถูกลบไปแล้ว)'); list[i] = rec; }
-  try { persist(); } catch { loadAll(); throw new Error(STORE_ERR); }
+  const row = toRow(S, rec);
+  if (isNew) await api(`${SHEETS}/${cfg.sheetId}/values/${rng(S, 'A1')}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`, { method: 'POST', body: JSON.stringify({ values: [row] }) });
+  else { const n = await findRow(key, rec.id); await api(`${SHEETS}/${cfg.sheetId}/values/${rng(S, `A${n}:${lastCol(S)}${n}`)}?valueInputOption=RAW`, { method: 'PUT', body: JSON.stringify({ values: [row] }) }); }
 }
 async function deleteRec(key, id) {
-  DATA[key] = DATA[key].filter(r => r.id !== id);
-  try { persist(); } catch { loadAll(); throw new Error(STORE_ERR); }
+  const S = SCHEMAS[key], n = await findRow(key, id);
+  await api(`${SHEETS}/${cfg.sheetId}:batchUpdate`, { method: 'POST', body: JSON.stringify({ requests: [{ deleteDimension: { range: { sheetId: SHEETIDS[S.sheet], dimension: 'ROWS', startIndex: n - 1, endIndex: n } } }] }) });
 }
 
+/* ---------- เข้าสู่แอป ---------- */
+async function enterApp() {
+  busy(true, 'กำลังเชื่อมต่อ Google Sheets…');
+  try {
+    if (!cfg.sheetId) { busy(true, 'กำลังสร้าง Google Sheets ใหม่…'); await createSpreadsheet(); toast('สร้างชีตใหม่เรียบร้อย — ดู ID ได้ที่เมนู ⚙ ตั้งค่า'); }
+    await ensureStructure(); await loadAll();
+    buildShell(); show('app'); render();
+  } catch (e) { if (e.message !== 'เซสชันหมดอายุ') { logout(true); loginMsg(e.message, 'err'); } }
+  finally { busy(false); }
+}
 const NAV = [['home','ภาพรวม','ภาพรวม','home'],['activities','กิจกรรมการตลาด','กิจกรรม','megaphone'],['visits','เยี่ยมลูกค้า (SOUVENIR)','เยี่ยมลูกค้า','gift'],['summaries','สรุปผลกิจกรรมการตลาด','สรุปผล','clip'],['sales','รายงานยอดขาย','ยอดขาย','chart']];
 function buildShell() {
-  $('#topLogo').innerHTML = ic('truck');
-  $('#sidebar').innerHTML = `<div class="brand"><div class="logo">${ic('truck')}</div><div>กิจกรรมการตลาด<small>รถบรรทุกขนาดกลางและใหญ่</small></div></div>` + NAV.map(n => `<a href="#${n[0]}" data-nav="${n[0]}">${ic(n[3])}<span>${n[1]}</span></a>`).join('') + `<div class="foot">ข้อมูลเก็บในเบราว์เซอร์เครื่องนี้</div>`;
+  $('#loginLogo').innerHTML = $('#topLogo').innerHTML = ic('truck');
+  $('#btnRefresh').innerHTML = ic('refresh');
+  $('#sidebar').innerHTML = `<div class="brand"><div class="logo">${ic('truck')}</div><div>กิจกรรมการตลาด<small>รถบรรทุกขนาดกลางและใหญ่</small></div></div>` + NAV.map(n => `<a href="#${n[0]}" data-nav="${n[0]}">${ic(n[3])}<span>${n[1]}</span></a>`).join('') + `<div class="foot">เก็บข้อมูลใน Google Sheets</div>`;
   $('#bottomnav').innerHTML = NAV.map(n => `<a href="#${n[0]}" data-nav="${n[0]}">${ic(n[3])}<span>${n[2]}</span></a>`).join('');
-  $('#btnUser').innerHTML = ic('settings');
-  $('#btnUser').title = 'ตั้งค่า / สำรองข้อมูล';
-  $('#userMenu').innerHTML = `<div class="who"><b>${esc(user.name || 'ผู้ใช้งาน')}</b><span>ข้อมูลเก็บในเบราว์เซอร์เครื่องนี้</span></div>
-    <button data-act="settings">${ic('settings')} ตั้งค่า / สำรองข้อมูล</button>`;
+  $('#btnUser').innerHTML = user.picture ? `<img class="avatar" src="${esc(user.picture)}" alt="" referrerpolicy="no-referrer" style="width:100%;height:100%;border:0;box-shadow:none">` : esc((user.name || '?').trim().charAt(0).toUpperCase());
+  $('#userMenu').innerHTML = `<div class="who"><b>${esc(user.name)}</b><span>${esc(user.email)}</span></div>
+    <a href="https://docs.google.com/spreadsheets/d/${esc(cfg.sheetId)}/edit" target="_blank" rel="noopener">${ic('sheet')} เปิด Google Sheets</a>
+    <button data-act="settings">${ic('settings')} ตั้งค่าการเชื่อมต่อ</button>
+    <button data-act="logout">${ic('logout')} ออกจากระบบ</button>`;
 }
-function enterApp() { loadAll(); buildShell(); render(); }
 
 /* ---------- router ---------- */
 function render() {
@@ -586,60 +714,41 @@ function openForm(key, id, preset) {
   });
   const del = $('#btnDel', frm);
   if (del) del.addEventListener('click', async () => {
-    if (!confirm('ต้องการลบรายการนี้ใช่หรือไม่? การลบไม่สามารถกู้คืนได้')) return;
+    if (!confirm('ต้องการลบรายการนี้ใช่หรือไม่? การลบจะลบแถวใน Google Sheets ด้วย')) return;
     del.disabled = true; del.textContent = 'กำลังลบ…';
     try { await deleteRec(key, id); dlg.close(); toast('ลบรายการแล้ว'); await loadAll(); render(); }
     catch (err) { toast(err.message, 'err'); del.disabled = false; del.textContent = 'ลบ'; }
   });
 }
 
-/* ---------- ตั้งค่า / สำรองข้อมูล ---------- */
+/* ---------- ตั้งค่า ---------- */
 function openSettings() {
   dlg.dataset.form = '';
-  const n = Object.keys(SCHEMAS).reduce((s, k) => s + DATA[k].length, 0);
   dlg.innerHTML = `<form id="cfgf" class="sheet">
-    <header class="sh-h"><h2>ตั้งค่าและสำรองข้อมูล</h2><button type="button" class="icon-btn" data-close aria-label="ปิด">${ic('x')}</button></header>
+    <header class="sh-h"><h2>ตั้งค่าการเชื่อมต่อ</h2><button type="button" class="icon-btn" data-close aria-label="ปิด">${ic('x')}</button></header>
     <div class="sh-b"><div class="form-grid">
-      <div class="fld full"><label for="c_name">ชื่อผู้ใช้งาน (ใช้เป็นค่าเริ่มต้นของช่อง ผู้รับผิดชอบ / ผู้เยี่ยม / พนักงานขาย)</label><input id="c_name" type="text" value="${esc(user.name)}" autocomplete="name"></div>
-      <div class="full"><div class="banner warn" style="margin:0">ข้อมูลทั้งหมด (${fmt(n)} รายการ) เก็บไว้ในเบราว์เซอร์ของเครื่องนี้เท่านั้น หากล้างข้อมูลเบราว์เซอร์หรือเปลี่ยนเครื่อง ข้อมูลจะหายไป กรุณาดาวน์โหลดไฟล์สำรองเป็นระยะ</div></div>
-      <div class="full actions">
-        <button type="button" class="btn ghost" id="bkBtn">${ic('download')} ดาวน์โหลดข้อมูลสำรอง (JSON)</button>
-        <button type="button" class="btn ghost" id="imBtn">นำเข้าข้อมูลสำรอง</button>
-        <button type="button" class="btn danger" id="clrBtn">ล้างข้อมูลทั้งหมด</button>
-        <input type="file" id="imFile" accept="application/json,.json" class="hidden">
-      </div>
+      <div class="fld full"><label for="c_client">Google OAuth Client ID <i>*</i></label><input id="c_client" type="text" value="${esc(cfg.clientId)}" placeholder="xxxxxxxx.apps.googleusercontent.com" autocomplete="off" ${CONFIG.CLIENT_ID ? 'readonly' : ''}></div>
+      <div class="fld full"><label for="c_sheet">Spreadsheet ID หรือลิงก์ Google Sheets</label><input id="c_sheet" type="text" value="${esc(cfg.sheetId)}" placeholder="เว้นว่าง = สร้างชีตใหม่ให้อัตโนมัติหลังล็อกอิน" autocomplete="off" ${CONFIG.SPREADSHEET_ID ? 'readonly' : ''}></div>
+      <div class="full"><details class="help"><summary>วิธีขอ Client ID (ทำครั้งเดียว)</summary><ol>
+        <li>เข้า <b>console.cloud.google.com</b> → สร้างโปรเจกต์ใหม่</li>
+        <li>เมนู <b>APIs &amp; Services → Library</b> → เปิดใช้ <b>Google Sheets API</b></li>
+        <li><b>OAuth consent screen</b> → เลือก External (หรือ Internal ถ้าใช้ Google Workspace) → เพิ่มอีเมลผู้ใช้ใน <b>Test users</b></li>
+        <li><b>Credentials → Create credentials → OAuth client ID → Web application</b></li>
+        <li>ที่ <b>Authorized JavaScript origins</b> ใส่ URL ที่เปิดเว็บนี้ เช่น <code>${esc(location.origin === 'null' ? 'https://ชื่อโฮสต์ของคุณ' : location.origin)}</code></li>
+        <li>คัดลอก <b>Client ID</b> มาวางในช่องด้านบน</li></ol>
+        <p class="muted" style="margin:6px 0 0">หมายเหตุ: Google ไม่รองรับการล็อกอินจากไฟล์ที่เปิดแบบ <code>file://</code> — ให้โฮสต์ไฟล์ (เช่น GitHub Pages, Netlify, Google Cloud Storage) หรือรัน <code>python -m http.server</code> แล้วเปิดที่ <code>http://localhost:8000</code></p></details></div>
+      ${cfg.sheetId ? `<div class="full"><a class="btn ghost sm" target="_blank" rel="noopener" href="https://docs.google.com/spreadsheets/d/${esc(cfg.sheetId)}/edit">${ic('sheet')} เปิด Google Sheets</a><p class="muted" style="font-size:13px;margin:8px 0 0">ทีมงานคนอื่นต้องได้รับสิทธิ์ “ผู้แก้ไข” ในชีตนี้ และใช้ Spreadsheet ID เดียวกัน (ใส่ในค่า <code>CONFIG.SPREADSHEET_ID</code> ด้านบนของไฟล์ HTML เพื่อให้ทุกคนใช้ชีตเดียวกันอัตโนมัติ)</p></div>` : ''}
     </div></div>
-    <footer class="sh-f"><span class="sp"></span><button type="button" class="btn ghost" data-close>ปิด</button><button class="btn">บันทึกชื่อ</button></footer></form>`;
+    <footer class="sh-f"><span class="sp"></span><button type="button" class="btn ghost" data-close>ยกเลิก</button><button class="btn">บันทึกการตั้งค่า</button></footer></form>`;
   dlg.showModal();
-  const f = $('#cfgf', dlg);
-  f.addEventListener('submit', e => {
+  $('#cfgf', dlg).addEventListener('submit', e => {
     e.preventDefault();
-    user.name = $('#c_name', dlg).value.trim();
-    try { localStorage.setItem(LS_USER, user.name); } catch {}
-    buildShell(); render(); dlg.close(); toast('บันทึกแล้ว');
-  });
-  $('#bkBtn', dlg).addEventListener('click', () => {
-    const blob = new Blob([JSON.stringify({ app: 'marketing-truck', version: 1, exportedAt: new Date().toISOString(), data: DATA }, null, 2)], { type: 'application/json' });
-    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'สำรองข้อมูลการตลาด_' + todayISO() + '.json';
-    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
-  });
-  $('#imBtn', dlg).addEventListener('click', () => $('#imFile', dlg).click());
-  $('#imFile', dlg).addEventListener('change', async e => {
-    const file = e.target.files[0]; if (!file) return;
-    try {
-      const j = JSON.parse(await file.text()), d = j.data || j;
-      if (!Object.keys(SCHEMAS).some(k => Array.isArray(d[k]))) throw new Error('รูปแบบไฟล์ไม่ถูกต้อง');
-      if (!confirm('นำเข้าข้อมูลจากไฟล์นี้? ข้อมูลปัจจุบันบนเครื่องจะถูกแทนที่ทั้งหมด')) return;
-      Object.keys(SCHEMAS).forEach(k => { DATA[k] = Array.isArray(d[k]) ? d[k] : []; });
-      persist(); dlg.close(); render(); toast('นำเข้าข้อมูลเรียบร้อย ✓');
-    } catch (err) { loadAll(); toast(err.message || 'นำเข้าไม่สำเร็จ', 'err'); }
-  });
-  $('#clrBtn', dlg).addEventListener('click', () => {
-    if (!confirm('ล้างข้อมูลทั้งหมดบนเครื่องนี้? การกระทำนี้ไม่สามารถย้อนกลับได้')) return;
-    if (!confirm('ยืนยันอีกครั้ง — ข้อมูลทุกรายการจะถูกลบถาวร')) return;
-    Object.keys(SCHEMAS).forEach(k => { DATA[k] = []; });
-    try { persist(); } catch {}
-    dlg.close(); render(); toast('ล้างข้อมูลแล้ว');
+    const raw = $('#c_sheet', dlg).value.trim(), m = raw.match(/\/d\/([a-zA-Z0-9-_]+)/);
+    const changedSheet = (m ? m[1] : raw) !== cfg.sheetId;
+    saveCfg({ clientId: $('#c_client', dlg).value.trim(), sheetId: m ? m[1] : raw });
+    tokenClient = null; dlg.close(); toast('บันทึกการตั้งค่าแล้ว');
+    if (user && changedSheet) location.reload();
+    else if (!user) { loginMsg(''); initGIS(); }
   });
 }
 
@@ -668,6 +777,7 @@ document.addEventListener('click', async e => {
   else if (act === 'export-sales') exportCSV('sales', repRows(state.rep.y, state.rep.m));
   else if (act === 'print') window.print();
   else if (act === 'settings') { $('#userMenu').classList.add('hidden'); openSettings(); }
+  else if (act === 'logout') logout();
 });
 document.addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ' ') && e.target.matches?.('.card[data-edit]')) { e.preventDefault(); e.target.click(); } });
 document.addEventListener('input', e => { const k = e.target.dataset?.q; if (k) { state.q[k] = e.target.value; $('#listBody').innerHTML = listBody(k); } });
@@ -679,8 +789,22 @@ document.addEventListener('change', e => {
 });
 $('#btnUser').addEventListener('click', () => $('#userMenu').classList.toggle('hidden'));
 
+$('#btnRefresh').addEventListener('click', async () => { busy(true, 'กำลังโหลดข้อมูลล่าสุด…'); try { await loadAll(); render(); toast('อัปเดตข้อมูลแล้ว'); } catch (err) { toast(err.message, 'err'); } finally { busy(false); } });
+$('#btnLogin').addEventListener('click', login);
+$('#btnCfgLogin').addEventListener('click', openSettings);
+
 /* ---------- boot ---------- */
-enterApp();
+window.initGIS = initGIS;
+(function boot() {
+  $('#loginLogo').innerHTML = ic('truck');
+  initGIS();
+  try {
+    const s = JSON.parse(sessionStorage.getItem(SS_SESS) || 'null');
+    if (s && s.token && s.tokenExp > Date.now() && cfg.clientId) { token = s.token; tokenExp = s.tokenExp; user = s.user; enterApp(); return; }
+  } catch {}
+  show('login');
+  if (!cfg.clientId) loginMsg('ยังไม่ได้ตั้งค่า Google Client ID — กด “ตั้งค่าการเชื่อมต่อ” ด้านล่างเพื่อเริ่มต้น', 'warn');
+})();
 </script>
 </body>
 </html>
